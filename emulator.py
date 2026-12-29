@@ -14,11 +14,11 @@ from constants import (
 class Emulator:
 
     def __init__(self, set_vx_to_vy=False) -> None:
-        self.screen = None
+        self.screen: pygame.Surface
         self.pixels = None
-        self.display_height = None
-        self.display_width = None
-        self.internal_surface = None
+        self.display_height: int = 0
+        self.display_width: int = 0
+        self.internal_surface: pygame.Surface
         self.memory = [0] * 4096
         self.variable_register = [0] * 16
         self.index_register = 0
@@ -26,7 +26,6 @@ class Emulator:
         self.stack = []
         self.delay_timer = 0
         self.sound_timer = 0
-        self.carry_flag = 0
         self.screen_array = [[0] * SCREEN_WIDTH for _ in range(SCREEN_HEIGHT)]
         self.memory[FONT_START_ADDRESS : FONT_START_ADDRESS + len(FONT_SET)] = FONT_SET
         self.draw_flag = False
@@ -56,7 +55,6 @@ class Emulator:
         self.stack = []
         self.delay_timer = 0
         self.sound_timer = 0
-        self.carry_flag = 0
         self.screen_array = [[0] * SCREEN_WIDTH for _ in range(SCREEN_HEIGHT)]
         self.key_states = [0] * 16  # 1 is pressed state
 
@@ -233,24 +231,23 @@ class Emulator:
             # 8XY4 - vx is set to the value of vx plus vy
             if last_nibble == 0x4:
                 result = self.access_var_reg(x) + self.access_var_reg(y)
-                self.carry_flag = 1 if result > 0xFF else 0
+                carry = 1 if result > 0xFF else 0
                 self.modify_var_register(location=x, new_content=result & 0xFF)
+                self.modify_var_register(location=0xF, new_content=carry)
 
             # 8XY5 - vx is set to the value of vx minus vy
             if last_nibble == 0x5:
                 result = self.access_var_reg(x) - self.access_var_reg(y)
-                self.carry_flag = (
-                    1 if self.access_var_reg(x) >= self.access_var_reg(y) else 0
-                )
+                carry = 1 if self.access_var_reg(x) >= self.access_var_reg(y) else 0
                 self.modify_var_register(location=x, new_content=result & 0xFF)
+                self.modify_var_register(location=0xF, new_content=carry)
 
             # 8XY7 - vx is set to the value of vy minus vx
             if last_nibble == 0x7:
                 result = self.access_var_reg(y) - self.access_var_reg(x)
-                self.carry_flag = (
-                    1 if self.access_var_reg(y) >= self.access_var_reg(x) else 0
-                )
-                self.modify_var_register(location=x, new_content=result)
+                carry = 1 if self.access_var_reg(y) >= self.access_var_reg(x) else 0
+                self.modify_var_register(location=x, new_content=result & 0xFF)
+                self.modify_var_register(location=0xF, new_content=carry)
 
             # 8XY6 - shift vy 1 bit to the right and store in vx #TODO: wrong impl
             if last_nibble == 0x6:
@@ -260,18 +257,24 @@ class Emulator:
                     )
 
                 shifted_out_bit = self.access_var_reg(x) & 0x01
-                self.carry_flag = shifted_out_bit
+                carry = shifted_out_bit
                 self.modify_var_register(
                     location=x, new_content=self.access_var_reg(x) >> 1
                 )
+                self.modify_var_register(location=0xF, new_content=carry)
 
             # 8XYE - shift vx to the left
             if last_nibble == 0xE:
-                shifted_out_bit_e = self.access_var_reg(x) & 0x80 >> 7
-                self.carry_flag = shifted_out_bit_e
+                source = (
+                    self.access_var_reg(y)
+                    if self.set_vx_to_vy
+                    else self.access_var_reg(x)
+                )
+                carry = (source & 0x80) >> 7
 
-                shifted_e = (self.access_var_reg(y) << 1) & 0xFF
+                shifted_e = (source << 1) & 0xFF
                 self.modify_var_register(location=x, new_content=shifted_e)
+                self.modify_var_register(location=0xF, new_content=carry)
 
         # ANNN - set index register to i
         elif opcode == 0xA000:
@@ -291,7 +294,7 @@ class Emulator:
             x_coord = self.access_var_reg(x)
             y_coord = self.access_var_reg(y)
 
-            self.carry_flag = 0
+            self.modify_var_register(location=0xF, new_content=0)
 
             for row in range(n):
                 pixel = self.access_memory(self.index_register + row)
@@ -302,7 +305,7 @@ class Emulator:
                         screen_x = (x_coord + col) % 64
 
                         if self.screen_array[screen_y][screen_x] == 1:
-                            self.carry_flag = 1
+                            self.modify_var_register(location=0xF, new_content=1)
 
                         self.screen_array[screen_y][screen_x] ^= 1
 
@@ -416,10 +419,22 @@ class Emulator:
 
     def handle_inputs(self):
         key_map = {
-            pygame.K_1: 0x1, pygame.K_2: 0x2, pygame.K_3: 0x3, pygame.K_4: 0xC,
-            pygame.K_q: 0x4, pygame.K_w: 0x5, pygame.K_e: 0x6, pygame.K_r: 0xD,
-            pygame.K_a: 0x7, pygame.K_s: 0x8, pygame.K_d: 0x9, pygame.K_f: 0xE,
-            pygame.K_z: 0xA, pygame.K_x: 0x0, pygame.K_c: 0xB, pygame.K_v: 0xF,
+            pygame.K_1: 0x1,
+            pygame.K_2: 0x2,
+            pygame.K_3: 0x3,
+            pygame.K_4: 0xC,
+            pygame.K_q: 0x4,
+            pygame.K_w: 0x5,
+            pygame.K_e: 0x6,
+            pygame.K_r: 0xD,
+            pygame.K_a: 0x7,
+            pygame.K_s: 0x8,
+            pygame.K_d: 0x9,
+            pygame.K_f: 0xE,
+            pygame.K_z: 0xA,
+            pygame.K_x: 0x0,
+            pygame.K_c: 0xB,
+            pygame.K_v: 0xF,
         }
 
         for event in pygame.event.get():
